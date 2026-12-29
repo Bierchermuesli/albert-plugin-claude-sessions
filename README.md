@@ -7,7 +7,7 @@ Albert plugin to find Claude Code sessions across all project directories and ge
 ![Renaming a session](docs/rename.png)
 
 - `cs <words>` searches titles, first prompts, project paths, branches and tags (all words must match).
-- Running sessions come first (marked `●`); Enter focuses the kitty window they run in, or
+- Running sessions come first (`✻` busy, `●` waiting for input); Enter focuses the kitty window they run in, or
   opens a shell in their directory without kitty.
 - Other sessions: Enter resumes them in their original directory, in a new kitty tab or the
   terminal set in Albert (`claude --resume <id>`, the shell stays open afterwards).

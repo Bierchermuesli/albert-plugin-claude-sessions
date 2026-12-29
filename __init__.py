@@ -25,7 +25,7 @@ import time
 import psutil
 
 md_iid = "5.0"
-md_version = "1.4"
+md_version = "1.5"
 md_name = "Claude Sessions"
 md_description = "Find and resume Claude Code sessions"
 md_license = "MIT"
@@ -435,10 +435,12 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
             parts.append(s["branch"])
         if s.get("tag"):
             parts.append(f"#{s['tag']}")
+        mark = ""
         if running:
             status = running.get("status") or "?"
+            mark = "✻" if status == "busy" else "●"
             since = (running.get("statusUpdatedAt") or 0) / 1000
-            parts.append(f"● {status} " + (ago(since) if since else ""))
+            parts.append(f"{mark} {status} " + (ago(since) if since else ""))
         else:
             parts.append(ago(s["mtime"]))
         if cwd and not Path(cwd).is_dir():
@@ -469,7 +471,7 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
 
         return StandardItem(
             id=s["id"],
-            text=("● " if running else "") + title,
+            text=f"{mark} {title}" if mark else title,
             subtext=" · ".join(parts),
             input_action_text=completion,
             icon_factory=self._icon,
