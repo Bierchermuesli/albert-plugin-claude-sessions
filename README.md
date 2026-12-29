@@ -2,10 +2,15 @@
 
 Albert plugin to find Claude Code sessions across all project directories and get back into them.
 
+![Full-text search](docs/fulltext.png)
+
+![Renaming a session](docs/rename.png)
+
 - `cs <words>` searches titles, first prompts, project paths, branches and tags (all words must match).
-- Running sessions come first (marked `●`); Enter focuses the kitty window they run in.
-- Other sessions: Enter resumes them in a new kitty tab in their original directory
-  (`claude --resume <id>`, the shell stays open afterwards).
+- Running sessions come first (marked `●`); Enter focuses the kitty window they run in, or
+  opens a shell in their directory without kitty.
+- Other sessions: Enter resumes them in their original directory, in a new kitty tab or the
+  terminal set in Albert (`claude --resume <id>`, the shell stays open afterwards).
 - Alt actions: fork session, open shell in project dir, copy resume command / path / session id.
 - `cs ?<words>` also searches the conversation (prompts and answers, not tool output) and shows the
   text around the hit. The first search reads all session files and takes a moment.
@@ -22,9 +27,15 @@ Session metadata comes from `claude_agent_sdk.list_sessions()`, running sessions
 
     pip install claude-agent-sdk psutil   # into Albert's python venv
 
-kitty remote control, for focusing windows and opening tabs:
+Sessions open in the terminal set in Albert's Applications plugin, nothing else is needed.
+
+### kitty (optional)
+
+With kitty, sessions open in a new tab of the running instance and running sessions can be focused.
+It is detected automatically through its remote control socket, which needs in `kitty.conf`:
 
     allow_remote_control yes
     listen_on unix:@kitty-{kitty_pid}
 
-Without it, sessions are resumed in a new kitty instance.
+If no such kitty is running, the terminal set in Albert is used. To always use that one, turn off
+"Use kitty if it is running" in the plugin settings.

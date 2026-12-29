@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """
-Find Claude Code sessions across all project directories and resume them in kitty.
+Find Claude Code sessions across all project directories and resume them in a terminal.
 
-Running sessions (from ~/.claude/sessions/<pid>.json) are listed first; activating one focuses
-the kitty window it runs in. Others are resumed in a new kitty tab in their original directory.
+Running sessions (from ~/.claude/sessions/<pid>.json) are listed first. Sessions are resumed in
+their original directory, in the terminal set in Albert.
 
-Requires in kitty.conf for focusing and tabs (without it, a new kitty instance is started):
+kitty is optional and detected through its remote control socket. With it, sessions open in a new
+tab and running ones can be focused. Requires in kitty.conf:
     allow_remote_control yes
     listen_on unix:@kitty-{kitty_pid}
 """
@@ -24,9 +25,9 @@ import time
 import psutil
 
 md_iid = "5.0"
-md_version = "1.2"
+md_version = "1.3"
 md_name = "Claude Sessions"
-md_description = "Find and resume Claude Code sessions in kitty"
+md_description = "Find and resume Claude Code sessions"
 md_license = "MIT"
 md_url = "https://github.com/Bierchermuesli/albert-plugin-claude-sessions"
 md_authors = ["@Bierchermuesli"]
@@ -132,6 +133,7 @@ def short_path(path):
 
 class Plugin(PluginInstance, GeneratorQueryHandler):
 
+    _use_kitty = True
     _socket_prefix = "kitty-"
     _claude_command = "claude"
     _list_ttl = 2.0
@@ -154,6 +156,15 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
     # --- configuration ------------------------------------------------------
 
     @property
+    def use_kitty(self):
+        return self._use_kitty
+
+    @use_kitty.setter
+    def use_kitty(self, value):
+        self._use_kitty = value
+        self.writeConfig("use_kitty", value)
+
+    @property
     def socket_prefix(self):
         return self._socket_prefix
 
@@ -172,6 +183,11 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         self.writeConfig("claude_command", value)
 
     def _init_configuration(self):
+        use_kitty = self.readConfig("use_kitty", bool)
+        if use_kitty is None:
+            self.writeConfig("use_kitty", self._use_kitty)
+        else:
+            self._use_kitty = use_kitty
         for key in ("socket_prefix", "claude_command"):
             conf = self.readConfig(key, str)
             if not conf:
@@ -183,10 +199,13 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         return [
             {
                 "type": "label",
-                "text": "Focusing running sessions and opening tabs needs kitty remote control:<br>"
+                "text": "Sessions open in the terminal set in Albert's Applications plugin.<br>"
+                        "kitty is optional and detected automatically. It adds tabs and focusing of "
+                        "running sessions, and needs in kitty.conf:<br>"
                         "<tt>allow_remote_control yes<br>listen_on unix:@kitty-{kitty_pid}</tt>",
                 "widget_properties": {"textFormat": "RichText"}
             },
+            {"type": "checkbox", "label": "Use kitty if it is running", "property": "use_kitty"},
             {"type": "lineedit", "label": "kitty socket prefix", "property": "socket_prefix"},
             {"type": "lineedit", "label": "Claude command", "property": "claude_command"},
         ]
@@ -204,7 +223,7 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
             return "rename | tag | untag"
         if waiting or fulltext:
             return " + ".join(["waiting for input"] * waiting + ["full text"] * fulltext) + ": <words>"
-        return "<words> | ?<full text> | !<waiting> | <words> rename|tag|untag"
+        return "<words> | ?full text | !waiting"
 
     # --- sessions -----------------------------------------------------------
 
@@ -275,10 +294,13 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
                 out[info["sessionId"]] = info
         return out
 
-    # --- kitty --------------------------------------------------------------
+    # --- terminal -----------------------------------------------------------
 
     def _sockets(self):
+        """Remote control sockets of the running kitty instances; empty if kitty is not used."""
         found = set()
+        if not self._use_kitty:
+            return []
         try:
             with open("/proc/net/unix") as f:
                 for line in f:
@@ -287,6 +309,8 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
                         pid = path[len(self._socket_prefix) + 1:]
                         if not pid.isdigit() or Path(f"/proc/{pid}").exists():
                             found.add(f"unix:{path}")
+        except FileNotFoundError:  # not Linux
+            pass
         except OSError as e:
             warning(f"Cannot read /proc/net/unix: {e}")
         return sorted(found)
@@ -339,17 +363,18 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         return best[1] if best else None
 
     def _launch(self, cwd, cmd=None, title=None):
-        """New kitty tab in cwd running cmd (a shell command string; the shell stays open after
-        it), in the most recently focused kitty, or a new kitty if none is reachable."""
+        """Run cmd (a shell command string; the shell stays open after it) in cwd, in a new tab of
+        the most recently focused kitty, or in Albert's terminal if no kitty is reachable."""
         shell = os.environ.get("SHELL", "/bin/sh")
-        argv = [shell, "-c", f"{cmd}; exec {shlex.quote(shell)}"] if cmd else []
         if cwd and not Path(cwd).is_dir():
             self._notify(f"Directory is gone: {cwd}")
             return
         sock = self._active_socket()
         if sock is None:
-            runDetachedProcess(["kitty", "--directory", cwd or str(Path.home()), *argv])
+            runTerminal(f"cd {shlex.quote(cwd or str(Path.home()))}; {cmd + '; ' if cmd else ''}"
+                        f"exec {shlex.quote(shell)}")
             return
+        argv = [shell, "-c", f"{cmd}; exec {shlex.quote(shell)}"] if cmd else []
         args = ["launch", "--type=tab", f"--cwd={cwd or Path.home()}"]
         if title:
             args.append(f"--tab-title={title[:40]}")
@@ -399,8 +424,9 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
     def _icon(self):
         return Icon.image(self._icon_path)
 
-    def _item(self, s, completion=""):
-        """completion: what Tab puts after the trigger; empty shows only the synopsis."""
+    def _item(self, s, kitty, completion=""):
+        """kitty: whether a kitty instance is reachable, only then sessions can be focused.
+        completion: what Tab puts after the trigger; empty shows only the synopsis."""
         title = session_title(s)
         cwd = s.get("cwd") or ""
         running = s.get("running")
@@ -420,17 +446,21 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         if s.get("snippet"):
             parts.insert(0, s["snippet"])
 
+        target = "new kitty tab" if kitty else "terminal"
+        shell = Action("shell", "Open shell in project directory",
+                       partial(self._async, self._launch, cwd, None, short_path(cwd)))
         actions = []
-        if running:
+        if running and not kitty:
+            actions.append(shell)  # Enter must not fork a session that is still running
+        elif running:
             actions.append(Action("focus", "Focus kitty window", partial(self._async, self._focus, s)))
         else:
-            actions.append(Action("resume", "Resume in new kitty tab",
+            actions.append(Action("resume", f"Resume in {target}",
                                   partial(self._async, self._launch, cwd, self._resume_cmd(s), title)))
         actions += [
-            Action("fork", "Fork session in new kitty tab",
+            Action("fork", f"Fork session in {target}",
                    partial(self._async, self._launch, cwd, self._resume_cmd(s, fork=True), title)),
-            Action("shell", "Open shell in project directory",
-                   partial(self._async, self._launch, cwd, None, short_path(cwd))),
+            *([] if shell in actions else [shell]),
             Action("copy-cmd", "Copy resume command",
                    partial(setClipboardText, f"cd {shlex.quote(cwd)} && {self._resume_cmd(s)}")),
             Action("copy-path", "Copy project path", partial(setClipboardText, cwd)),
@@ -482,7 +512,8 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
             make = partial(self._mutate_item, mode=mode, arg=arg, completion=ctx.query)
         else:
             prefix = "!" if waiting else ""  # keep the filter on Tab
-            make = lambda s: self._item(s, prefix + session_title(s) if query else "")
+            kitty = bool(self._sockets())
+            make = lambda s: self._item(s, kitty, prefix + session_title(s) if query else "")
         for i in range(0, len(results), self._batch):
             if not ctx.isValid:
                 return
