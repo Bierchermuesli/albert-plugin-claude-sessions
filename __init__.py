@@ -24,7 +24,7 @@ import time
 import psutil
 
 md_iid = "5.0"
-md_version = "1.1"
+md_version = "1.2"
 md_name = "Claude Sessions"
 md_description = "Find and resume Claude Code sessions in kitty"
 md_license = "MIT"
@@ -195,7 +195,16 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         return "cs "
 
     def synopsis(self, query):
-        return "[!?]<words> [rename <title> | tag <tag> | untag]   ! = waiting for input, ? = full text"
+        """The hint for what is being typed. Albert drops it if it does not fit next to the
+        completion, so it is short as soon as there are search words."""
+        waiting, fulltext, mode, words, _ = parse_query(query)
+        if mode:
+            return {"rename": "rename <title>", "tag": "tag <tag>", "untag": "untag"}[mode]
+        if words:
+            return "rename | tag | untag"
+        if waiting or fulltext:
+            return " + ".join(["waiting for input"] * waiting + ["full text"] * fulltext) + ": <words>"
+        return "<words> | ?<full text> | !<waiting> | <words> rename|tag|untag"
 
     # --- sessions -----------------------------------------------------------
 
@@ -390,7 +399,8 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
     def _icon(self):
         return Icon.image(self._icon_path)
 
-    def _item(self, s):
+    def _item(self, s, completion=""):
+        """completion: what Tab puts after the trigger; empty shows only the synopsis."""
         title = session_title(s)
         cwd = s.get("cwd") or ""
         running = s.get("running")
@@ -431,25 +441,27 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
             id=s["id"],
             text=("● " if running else "") + title,
             subtext=" · ".join(parts),
-            input_action_text=self.defaultTrigger() + title,
+            input_action_text=completion,
             icon_factory=self._icon,
             actions=actions,
         )
 
-    def _mutate_item(self, s, mode, arg):
+    def _mutate_item(self, s, mode, arg, completion):
         """Item of the rename/tag mode: a single action that applies it, or a hint why not."""
         title = session_title(s)
         if mode == "rename" and s.get("running"):
             # The CLI keeps re-appending its own title, an outside rename would be overwritten.
             return StandardItem(id=s["id"], text=title, icon_factory=self._icon,
+                                input_action_text=completion,
                                 subtext="Running: use /rename inside the session")
         if mode != "untag" and not arg:
             return StandardItem(id=s["id"], text=title, icon_factory=self._icon,
+                                input_action_text=completion,
                                 subtext=f"Type the new {'title' if mode == 'rename' else 'tag'}")
         label = {"rename": f"Rename to '{arg}'", "tag": f"Tag with #{arg}",
                  "untag": "Remove tag"}[mode]
         return StandardItem(
-            id=s["id"], text=title, icon_factory=self._icon,
+            id=s["id"], text=title, icon_factory=self._icon, input_action_text=completion,
             subtext=f"{label} · {short_path(s.get('cwd') or '?')}",
             actions=[Action(mode, label, partial(self._mutate, s, mode, arg))])
 
@@ -466,7 +478,11 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         if waiting:  # keep the recently-finished order instead of search ranking
             order = {s["id"]: i for i, s in enumerate(sessions)}
             results.sort(key=lambda s: order[s["id"]])
-        make = partial(self._mutate_item, mode=mode, arg=arg) if mode else self._item
+        if mode:  # Tab must not replace a half-typed rename with the title
+            make = partial(self._mutate_item, mode=mode, arg=arg, completion=ctx.query)
+        else:
+            prefix = "!" if waiting else ""  # keep the filter on Tab
+            make = lambda s: self._item(s, prefix + session_title(s) if query else "")
         for i in range(0, len(results), self._batch):
             if not ctx.isValid:
                 return
