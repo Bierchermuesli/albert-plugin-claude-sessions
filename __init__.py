@@ -25,7 +25,7 @@ import time
 import psutil
 
 md_iid = "5.0"
-md_version = "1.3"
+md_version = "1.4"
 md_name = "Claude Sessions"
 md_description = "Find and resume Claude Code sessions"
 md_license = "MIT"
@@ -483,7 +483,7 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
             # The CLI keeps re-appending its own title, an outside rename would be overwritten.
             return StandardItem(id=s["id"], text=title, icon_factory=self._icon,
                                 input_action_text=completion,
-                                subtext="Running: use /rename inside the session")
+                                subtext="Still running, can't be renamed from here: use /rename inside the session")
         if mode != "untag" and not arg:
             return StandardItem(id=s["id"], text=title, icon_factory=self._icon,
                                 input_action_text=completion,
@@ -508,6 +508,8 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         if waiting:  # keep the recently-finished order instead of search ranking
             order = {s["id"]: i for i, s in enumerate(sessions)}
             results.sort(key=lambda s: order[s["id"]])
+        if mode == "rename":  # running ones can't be renamed, show them only to explain why
+            results = [s for s in results if not s.get("running")] or results
         if mode:  # Tab must not replace a half-typed rename with the title
             make = partial(self._mutate_item, mode=mode, arg=arg, completion=ctx.query)
         else:
