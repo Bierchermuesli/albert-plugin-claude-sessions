@@ -7,6 +7,8 @@ Albert plugin to find Claude Code sessions across all project directories and ge
 - Other sessions: Enter resumes them in a new kitty tab in their original directory
   (`claude --resume <id>`, the shell stays open afterwards).
 - Alt actions: fork session, open shell in project dir, copy resume command / path / session id.
+- `cs ?<words>` also searches the conversation (prompts and answers, not tool output) and shows the
+  text around the hit. The first search reads all session files and takes a moment.
 - `cs !<words>` lists only running sessions waiting for input, the most recently finished first.
 - `cs <words> rename <title>`, `cs <words> tag <tag>`, `cs <words> untag` rename or tag a matching
   session. This appends an entry to the session's jsonl file; file and directory names stay, since

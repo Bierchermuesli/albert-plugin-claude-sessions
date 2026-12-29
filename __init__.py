@@ -24,7 +24,7 @@ import time
 import psutil
 
 md_iid = "5.0"
-md_version = "1.0"
+md_version = "1.1"
 md_name = "Claude Sessions"
 md_description = "Find and resume Claude Code sessions in kitty"
 md_license = "MIT"
@@ -55,7 +55,7 @@ def search(sessions, query):
         title = session_title(s).casefold()
         rest = " ".join(str(s.get(k) or "") for k in
                         ("first_prompt", "summary", "custom_title", "cwd", "branch", "tag",
-                         "id")).casefold()
+                         "id", "text")).casefold()
         if not all(w in title or w in rest for w in words):
             continue
         title_hits = sum(w in title for w in words)
@@ -65,17 +65,48 @@ def search(sessions, query):
 
 
 def parse_query(query):
-    """(filter, mode, search, arg) of a query:
-    '!<search>' lists only running sessions waiting for input; '<search> rename <title>',
-    '<search> tag <tag>' and '<search> untag' rename or tag the matching sessions."""
-    query = query.strip()
-    waiting = query.startswith("!")
-    if waiting:
-        query = query[1:].strip()
+    """(waiting, fulltext, mode, search, arg) of a query:
+    '!<search>' lists only running sessions waiting for input, '?<search>' also searches the
+    conversation text (prefixes can be combined); '<search> rename <title>', '<search> tag <tag>'
+    and '<search> untag' rename or tag the matching sessions."""
+    prefix, query = re.fullmatch(r"([!?\s]*)(.*)", query.strip(), re.DOTALL).groups()
+    waiting, fulltext = "!" in prefix, "?" in prefix
     m = re.fullmatch(r"(.*?)\s*\b(rename|tag|untag)\b(?:\s+(.*))?", query)
     if m and m.group(1):
-        return waiting, m.group(2), m.group(1), (m.group(3) or "").strip()
-    return waiting, None, query, ""
+        return waiting, fulltext, m.group(2), m.group(1), (m.group(3) or "").strip()
+    return waiting, fulltext, None, query, ""
+
+
+def conversation_text(path):
+    """Prompts and answers of a session file, without tool calls, tool results and thinking."""
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            # Most of a file is attachments and tool output, skip it before the costly parsing.
+            if '"type":"user"' not in line and '"type":"assistant"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:  # line still being written
+                continue
+            if entry.get("type") not in ("user", "assistant") or entry.get("isMeta"):
+                continue
+            content = (entry.get("message") or {}).get("content")
+            if isinstance(content, str):
+                out.append(content)
+            else:
+                out += [b["text"] for b in content or [] if b.get("type") == "text"]
+    return "\n".join(out)
+
+
+def snippet(text, query, width=60):
+    """Text around the first query word found in text, on one line, or ''."""
+    for word in query.split():
+        m = re.search(re.escape(word), text, re.IGNORECASE)
+        if m:
+            start, end = max(0, m.start() - width // 2), m.end() + width
+            return "…" + " ".join(text[start:end].split()) + "…"
+    return ""
 
 
 def waiting_first(sessions):
@@ -113,6 +144,8 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         self._sdk = None
         self._sdk_loaded = threading.Event()
         self._cache = (0.0, [])
+        self._texts = {}  # session file -> ((mtime, size), conversation text)
+        self._texts_lock = threading.Lock()
         self._icon_path = Path(__file__).parent / "icon.svg"
         self._init_configuration()
         # Importing the SDK takes about a second, keep it out of Albert's startup.
@@ -162,7 +195,7 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
         return "cs "
 
     def synopsis(self, query):
-        return "[!]<words> [rename <title> | tag <tag> | untag]   ! = waiting for input"
+        return "[!?]<words> [rename <title> | tag <tag> | untag]   ! = waiting for input, ? = full text"
 
     # --- sessions -----------------------------------------------------------
 
@@ -196,6 +229,28 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
             if info.get("nameSource") == "user" and info.get("name"):
                 s["running_name"] = info["name"]
         return sessions
+
+    def _add_texts(self, sessions, ctx):
+        """Set the conversation text of sessions. The first call reads all files, later ones only
+        those that changed. Returns False if the query was cancelled meanwhile."""
+        paths = {f.stem: f for f in (CLAUDE_DIR / "projects").glob("*/*.jsonl")}
+        with self._texts_lock:
+            for s in sessions:
+                if not ctx.isValid:
+                    return False
+                path = paths.get(s["id"])
+                if path is None:
+                    continue
+                try:
+                    st = path.stat()
+                    stamp = (st.st_mtime_ns, st.st_size)
+                    if self._texts.get(path, (None,))[0] != stamp:
+                        self._texts[path] = (stamp, conversation_text(path))
+                except OSError as e:
+                    warning(f"Cannot read {path}: {e}")
+                    continue
+                s["text"] = self._texts[path][1]
+        return True
 
     @staticmethod
     def _running():
@@ -352,6 +407,8 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
             parts.append(ago(s["mtime"]))
         if cwd and not Path(cwd).is_dir():
             parts.append("directory gone")
+        if s.get("snippet"):
+            parts.insert(0, s["snippet"])
 
         actions = []
         if running:
@@ -397,11 +454,15 @@ class Plugin(PluginInstance, GeneratorQueryHandler):
             actions=[Action(mode, label, partial(self._mutate, s, mode, arg))])
 
     def items(self, ctx):
-        waiting, mode, query, arg = parse_query(ctx.query)
+        waiting, fulltext, mode, query, arg = parse_query(ctx.query)
         sessions = self._sessions()
         if waiting:
             sessions = waiting_first(sessions)
+        if fulltext and query and not self._add_texts(sessions, ctx):
+            return
         results = search(sessions, query)
+        for s in results:
+            s["snippet"] = snippet(s.pop("text", ""), query)
         if waiting:  # keep the recently-finished order instead of search ranking
             order = {s["id"]: i for i, s in enumerate(sessions)}
             results.sort(key=lambda s: order[s["id"]])
